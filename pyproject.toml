@@ -32,7 +32,7 @@ dependencies = [
     "httpx2>=2.5",
     "icalendar>=7.3,<8",
     "recurring-ical-events>=3.8,<4",
-    "x-wr-timezone>=2,<3",
+    "x-wr-timezone>=2,<4",
     "pydantic>=2",
     # icalendar brings it as well: the IANA zones, which Windows has no copy of.
     "tzdata",
