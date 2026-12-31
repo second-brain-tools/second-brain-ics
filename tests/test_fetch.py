@@ -15,7 +15,7 @@ from werkzeug import Request, Response
 from second_brain_ics import errors
 from second_brain_ics.config import Feed
 from second_brain_ics.errors import FeedError
-from second_brain_ics.fetch import Fetcher, looks_like_a_calendar
+from second_brain_ics.fetch import Fetched, Fetcher, looks_like_a_calendar
 from second_brain_ics.store import Store
 
 BODY = simple()
@@ -338,3 +338,65 @@ async def test_a_bug_while_reading_a_feed_is_an_error_and_keeps_the_copy(
     second = await store.view("main")
     assert second.copy is first.copy and second.stale
     assert second.error == "The calendar feed 'main' could not be read as a calendar."
+
+
+def hang_once(monkeypatch: pytest.MonkeyPatch, fetch: Fetcher) -> asyncio.Event:
+    """Make the next fetch hang until it is cancelled; the ones after it are real."""
+    real = fetch.fetch
+    started = asyncio.Event()
+
+    async def hangs(_feed: Feed) -> Fetched:
+        monkeypatch.setattr(fetch, "fetch", real)
+        started.set()
+        await asyncio.Event().wait()
+        raise AssertionError("a hanging fetch only ends when it is cancelled")
+
+    monkeypatch.setattr(fetch, "fetch", hangs)
+    return started
+
+
+async def test_a_cancelled_first_fetch_does_not_count_as_an_attempt(
+    monkeypatch: pytest.MonkeyPatch, httpserver: HTTPServer, trusted: ssl.SSLContext
+) -> None:
+    path = f"/cancelled-first/{MARKER}.ics"
+    httpserver.expect_request(path).respond_with_data(BODY)
+    settings = settings_with(monkeypatch, {"main": feed_url(httpserver, path)})
+    fetch = Fetcher(settings, verify=trusted)
+    store = Store(settings, fetch, clock=Clock())
+    started = hang_once(monkeypatch, fetch)
+    first = asyncio.create_task(store.view("main"))
+    await started.wait()
+    waiting = asyncio.create_task(store.view("main"))
+    await asyncio.sleep(0)  # the second call now waits on the feed's lock
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    view = await waiting
+    assert view.copy is not None and view.error is None
+    assert requests_to(httpserver, path) == 1
+    assert await store.healthy()
+
+
+async def test_a_cancelled_later_fetch_keeps_the_copy_and_the_feed_due(
+    monkeypatch: pytest.MonkeyPatch, httpserver: HTTPServer, trusted: ssl.SSLContext
+) -> None:
+    path = f"/cancelled-later/{MARKER}.ics"
+    answers = [Response(BODY), Response(b"", status=503)]
+    httpserver.expect_request(path).respond_with_handler(lambda _r: answers.pop(0))
+    settings = settings_with(monkeypatch, {"main": feed_url(httpserver, path)})
+    clock = Clock()
+    fetch = Fetcher(settings, verify=trusted)
+    store = Store(settings, fetch, clock=clock)
+    first = await store.view("main")
+    assert first.copy is not None and first.error is None
+    clock.now += 60
+    started = hang_once(monkeypatch, fetch)
+    cancelled = asyncio.create_task(store.view("main"))
+    await started.wait()
+    cancelled.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await cancelled
+    # Still due at the same moment: this call fetches, and the 503 leaves the old copy stale.
+    second = await store.view("main")
+    assert requests_to(httpserver, path) == 2
+    assert second.copy is first.copy and second.stale
