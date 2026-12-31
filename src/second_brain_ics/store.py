@@ -93,10 +93,15 @@ class Store:
     async def _refresh(self, name: str, state: _State) -> None:
         feed = self.settings.feed(name)
         assert feed is not None  # the states are made from the settings' feeds
+        previous = state.attempted
         state.attempted = self.clock()
         try:
             fetched = await self.fetcher.fetch(feed)
             parsed = await asyncio.to_thread(parse_feed, name, fetched.body)
+        except asyncio.CancelledError:
+            # A cancelled attempt doesn't count: the next caller finds the feed due.
+            state.attempted = previous
+            raise
         except FeedError as exc:
             # The sentence names the feed and the kind of failure, never the address.
             state.error = str(exc)

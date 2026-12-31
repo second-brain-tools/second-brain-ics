@@ -7,6 +7,14 @@ may change the interfaces.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A cancelled fetch no longer counts as an attempt.** When the call that asked for a fetch was
+  cancelled, the feed still counted as just tried for a whole fetch interval: with no copy yet it
+  answered "not read yet" and `/healthz` failed. The time of the last attempt is now put back, so
+  the next call finds the feed due and fetches it; the cancellation still reaches the caller.
+  Failed fetches still count, so a feed whose server is down is asked at most once per interval.
+
 ## [0.1.0] — First cut
 
 A read-only MCP server over named calendar feeds, the secret iCalendar links calendar services
